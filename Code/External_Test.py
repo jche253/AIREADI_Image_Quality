@@ -1,16 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 
-"""
-Inference (training-consistent)
-- Matches the training pipeline's preprocessing by default (Resize -> ToTensor, no normalization).
-- Reconstructs the classifier head with Dropout+Linear (same as training) so checkpoint weights load cleanly.
-- Can optionally switch to the HF processor pipeline with --preprocess hf if desired.
-- Tries to infer dropout_rate from checkpoint filename pattern used by training:
-  e.g., resnet_best_onTEST_adam_lr1e-4_wd0.0_dr0.2_freezeFalse.pth -> dropout_rate=0.2
-
-Update: adds ConvNeXt V2 (facebook/convnextv2-base-22k-224) support, mirroring Combined_TVT convnext_v2 implementation.
-"""
+# Code matches the train, validation, test, rebuilds model with specified parameters and allow for manual inference
 
 import os
 import json
@@ -31,22 +22,16 @@ from transformers import (
     AutoModelForImageClassification,
 )
 
-# ===============================================================
-# Paths (update if needed)
-# ===============================================================
+# Paths
 DATASET_PRESETS: Dict[str, str] = {
-    "PLEX":  "/shared/ssd_16T/jimmychen/AIREADI/PLEX_OCTA_CLIP_CLAHE_224/",
-    "DREAM": "/shared/ssd_16T/jimmychen/AIREADI/DREAM_OCTA_CLIP_CLAHE_224/",
-    "AIREADI_v3": "/shared/ssd_16T/jimmychen/AIREADI/Dataset_AIREADI_v3/enface_sorted/"
+    ### TODO: Insert your datasets here <folder with images>
 }
 
 LABELS_CSV: Dict[str, str] = {
-    "PLEX":  "/shared/ssd_16T/jimmychen/AIREADI/PLEX_OCTA_Test_224_CLIP_CLAHE.csv",
-    "DREAM": "/shared/ssd_16T/jimmychen/AIREADI/Dream_OCTA_Test_clean_224_CLIP_CLAHE.csv",
-    "AIREADI_v3": "/shared/ssd_16T/jimmychen/AIREADI/combined_df_labs_macula6x6.csv"
+    ### TODO: Add paths to your CSV with labels here
 }
 
-OUTPUT_DIR = "/shared/ssd_16T/jimmychen/AIREADI/External_CLIP_CLAHE_224/"
+OUTPUT_DIR = "./output"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 # ===============================================================
 
@@ -54,7 +39,6 @@ MODEL_PRESETS: Dict[str, str] = {
     "resnet":       "microsoft/resnet-50",
     "efficientnet": "google/efficientnet-b7",
     "vit":          "google/vit-base-patch16-224",
-    # NEW: ConvNeXt V2
     "convnextv2":   "facebook/convnextv2-base-22k-224",
 }
 
@@ -66,6 +50,9 @@ SIZE_PER_MODEL: Dict[str, int] = {
     "convnextv2": 224,
 }
 
+# ===============================================================
+# Helper functions
+# ===============================================================
 def infer_dropout_from_checkpoint_path(ckpt_path: Optional[str]) -> float:
     """Infer dropout rate from the training filename pattern: ..._dr{value}_freeze..."""
     if not ckpt_path:
@@ -80,15 +67,14 @@ def infer_dropout_from_checkpoint_path(ckpt_path: Optional[str]) -> float:
     return 0.0
 
 
+# Accounts for preprocessing differences in columns as long as path and label are present
 def load_labels(csv_path: str) -> Dict[str, int]:
     import pandas as pd
     df = pd.read_csv(csv_path)
-    # Accept common column variants
     path_col = next((c for c in df.columns if c.lower() == "path" or c.lower()=="filename"), None)
     label_col = next((c for c in df.columns if c.lower() in ["consensus","quality_label","label"]), None)
     if path_col is None or label_col is None:
         raise ValueError(f"Could not find path/label columns in {csv_path}. Found: {list(df.columns)}")
-    # Make absolute + name lookup tables
     by_abs = {os.path.abspath(p): int(lbl) for p, lbl in zip(df[path_col], df[label_col])}
     by_name = {os.path.basename(os.path.abspath(p)): int(lbl) for p, lbl in zip(df[path_col], df[label_col])}
     return {"__by_abs__": by_abs, "__by_name__": by_name}
@@ -115,7 +101,6 @@ class InferenceFolderDataset(Dataset):
 
         if preprocess == "training":
             size = SIZE_PER_MODEL.get(model_key, 224)
-            # TRAINING-CONSISTENT: Resize -> ToTensor (no normalization)
             self.tf = transforms.Compose([
                 transforms.Resize((size, size)),
                 transforms.ToTensor(),
@@ -145,20 +130,17 @@ def build_file_list(root: str, exts: Tuple[str, ...]) -> List[str]:
             out.append(str(p.resolve()))
     return sorted(out)
 
-
+# If dropout, will try to recreate model with dropout layers
 def replace_head_with_dropout(model: nn.Module, dropout_rate: float) -> nn.Module:
-    """Match training: replace final classifier with Dropout(dropout_rate)+Linear(2)."""
     def _wrap_linear(in_features: int) -> nn.Module:
         return nn.Sequential(nn.Dropout(dropout_rate), nn.Linear(in_features, 2))
 
-    # Common HF fields
     if hasattr(model, "classifier"):
         head = model.classifier
         if isinstance(head, nn.Linear):
             model.classifier = _wrap_linear(head.in_features)
             return model
         if isinstance(head, nn.Sequential):
-            # replace the last Linear in the seq with Dropout+Linear
             seq = list(head.children())
             for i in range(len(seq)-1, -1, -1):
                 if isinstance(seq[i], nn.Linear):
@@ -172,15 +154,12 @@ def replace_head_with_dropout(model: nn.Module, dropout_rate: float) -> nn.Modul
             model.classifier = _wrap_linear(in_feat)
             return model
 
-    # Fallback common names
     for name in ("score", "fc", "head"):
         h = getattr(model, name, None)
         if isinstance(h, nn.Linear):
             setattr(model, name, _wrap_linear(h.in_features))
             return model
 
-    # If we reach here, try best-effort add a small head
-    # (this should be rare for the listed model presets)
     return nn.Sequential(model, nn.Dropout(dropout_rate), nn.Linear(1000, 2))
 
 

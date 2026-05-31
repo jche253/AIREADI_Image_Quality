@@ -1,6 +1,3 @@
-# Combined_TVT_v3_with_ConvNeXtV2.py (adds ConvNeXt V2 option)
-# Based on your Combined_TVT_v2.py
-
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -29,21 +26,16 @@ from typing import List, Dict, Any
 import copy
 import numpy as np
 
-# ==============================================================
-# Manually set your output directories here
-# ==============================================================
-MODEL_DIR = "/shared/ssd_16T/jimmychen/AIREADI/Models"
-VAL_METRICS_DIR = "/shared/ssd_16T/jimmychen/AIREADI/ValMetrics"
-TEST_METRICS_DIR = "/shared/ssd_16T/jimmychen/AIREADI/TestMetrics"
+# Manual paths
+MODEL_DIR = "./models"
+VAL_METRICS_DIR = "./ValMetrics"
+TEST_METRICS_DIR = "./TestMetrics"
 
-# Ensure they exist
 os.makedirs(MODEL_DIR, exist_ok=True)
 os.makedirs(VAL_METRICS_DIR, exist_ok=True)
 os.makedirs(TEST_METRICS_DIR, exist_ok=True)
 
-# ==============================================================
-# Helpers
-# ==============================================================
+# Helper functions
 def get_logits(model, images: torch.Tensor) -> torch.Tensor:
     """Return raw logits regardless of HF model output wrapper."""
     out = model(images)
@@ -65,7 +57,7 @@ class CustomDataset(Dataset):
         image = self.transform(image)
         return image, label, image_path
 
-
+# Old vestigial code, not tested in study
 class ViTMAEClassifier(nn.Module):
     def __init__(self, backbone, num_classes: int = 2, dropout_rate: float = 0.0):
         super().__init__()
@@ -79,31 +71,24 @@ class ViTMAEClassifier(nn.Module):
         cls_token = self.dropout(cls_token)
         return self.classifier(cls_token)
 
-
 def _replace_linear_head(head_module: nn.Module, num_classes: int, dropout_rate: float):
-    """Replace a Linear or Sequential(..., Linear) head with Dropout + Linear."""
     if isinstance(head_module, nn.Sequential):
-        # Replace last Linear but keep preceding layers
         seq = list(head_module.children())
-        # find last Linear
         for i in range(len(seq) - 1, -1, -1):
             if isinstance(seq[i], nn.Linear):
                 in_features = seq[i].in_features
                 seq[i] = nn.Sequential(nn.Dropout(dropout_rate), nn.Linear(in_features, num_classes))
                 return nn.Sequential(*seq)
-        # If no Linear found, just append a new head
         return nn.Sequential(*seq, nn.Dropout(dropout_rate), nn.Linear(seq[-1].out_features if hasattr(seq[-1], "out_features") else 768, num_classes))
     elif isinstance(head_module, nn.Linear):
         in_features = head_module.in_features
         return nn.Sequential(nn.Dropout(dropout_rate), nn.Linear(in_features, num_classes))
     else:
-        # Unknown structure; try to wrap it
         out_feats = getattr(head_module, "out_features", 768)
         return nn.Sequential(head_module, nn.Dropout(dropout_rate), nn.Linear(out_feats, num_classes))
 
 
 def load_model(model_key: str, device: torch.device, dropout_rate: float = 0.0):
-    """Create model + processor with our binary head."""
     if model_key == "vit-mae":
         backbone = ViTMAEModel.from_pretrained("facebook/vit-mae-base")
         model = ViTMAEClassifier(backbone, dropout_rate=dropout_rate)
@@ -113,10 +98,6 @@ def load_model(model_key: str, device: torch.device, dropout_rate: float = 0.0):
             "resnet": "microsoft/resnet-50",
             "efficientnet": "google/efficientnet-b7",
             "vit": "google/vit-base-patch16-224",
-            "swintv2": "microsoft/swinv2-base-patch4-window8-256",
-            "deit": "facebook/deit-base-patch16-224",
-            # ---------------- NEW ----------------
-            # Default ConvNeXt V2 backbone (change here if you prefer tiny/large/etc.)
             "convnextv2": "facebook/convnextv2-base-22k-224",
         }
         hf_id = hf_map[model_key]
@@ -141,28 +122,8 @@ def load_model(model_key: str, device: torch.device, dropout_rate: float = 0.0):
 def maybe_freeze(model: nn.Module, model_key: str, freeze_backbone: bool) -> None:
     if not freeze_backbone:
         return
-    # For ViT-MAE wrapper
-    if model_key == "vit-mae":
-        for p in model.backbone.parameters():
-            p.requires_grad = False
-        for p in model.classifier.parameters():
-            p.requires_grad = True
-        return
 
-    # For DeiT, ensure both heads remain trainable if present
-    if model_key == "deit":
-        for name, p in model.named_parameters():
-            if ("classifier" not in name) and ("distillation_classifier" not in name):
-                p.requires_grad = False
-        if hasattr(model, "classifier"):
-            for p in model.classifier.parameters():
-                p.requires_grad = True
-        if hasattr(model, "distillation_classifier"):
-            for p in model.distillation_classifier.parameters():
-                p.requires_grad = True
-        return
-
-    # For other HF models (ResNet/EfficientNet/ViT/Swin/ConvNeXtV2): freeze everything except classifier
+    # For huggingface models (ResNet/EfficientNet/ViT/Swin/ConvNeXtV2): freeze everything except classifier
     for name, p in model.named_parameters():
         if "classifier" not in name:
             p.requires_grad = False
@@ -204,7 +165,7 @@ def compute_metrics(y_true: List[int], y_pred: List[int], y_prob: List[float]) -
 
 
 def build_transforms(model_key: str):
-    size = 256 if model_key == "swintv2" else 224  # ConvNeXtV2 uses 224 by default here
+    size = 256 if model_key == "swintv2" else 224  # Swin no longer implemented
     train_tf = transforms.Compose([
         transforms.Resize((size, size)),
         transforms.RandomHorizontalFlip(),
@@ -227,9 +188,6 @@ def train_with_early_stopping(model: nn.Module,
                               optimizer: optim.Optimizer,
                               epochs: int = 50,
                               patience: int = 10):
-    """Train and early-stop on *validation* (AUROC preferred; falls back to accuracy).
-    Returns model loaded with best-val weights and the final validation bundle.
-    """
     criterion = nn.CrossEntropyLoss()
 
     best_state = copy.deepcopy(model.state_dict())
@@ -291,9 +249,7 @@ def train_with_early_stopping(model: nn.Module,
     return model, val_bundle
 
 
-# ==============================================================
-# Main search: select BEST MODEL BY **TEST** AUROC
-# ==============================================================
+# Grid Search
 
 def run_search(args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -389,9 +345,7 @@ def run_search(args):
                 "metrics": test_metrics,
             }
 
-    # ----------------------------------------------------------
-    # Keep and save the best model **by TEST performance**
-    # ----------------------------------------------------------
+    # Save best internal test model
     assert best_model_state is not None, "No model was trained. Check your data splits."
     name = args.model
     fname = (
@@ -457,9 +411,9 @@ def run_search(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Hyperparameter tuning across CNN backbones; keep best on TEST.")
     parser.add_argument("--model", type=str, required=True,
-                        choices=["resnet", "efficientnet", "vit", "swintv2", "vit-mae", "deit", "convnextv2"],
+                        choices=["resnet", "efficientnet", "vit", "convnextv2"],
                         help="Which backbone to tune")
-    parser.add_argument("--dataset", type=str, default="/shared/ssd_16T/jimmychen/AIREADI/combined_df_consensus_TSCC.csv",
+    parser.add_argument("--dataset", type=str, default="./dataset.csv",
                         help="CSV file with columns [path, Consensus, recommended_split]")
 
     args = parser.parse_args()

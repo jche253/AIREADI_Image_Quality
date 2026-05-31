@@ -7,11 +7,11 @@ from skimage import exposure
 from tqdm import tqdm
 
 # ---------- USER SETTINGS ----------
-input_dir = r"F:\aireadiv3test\09db7762-60a7-4041-a9ab-122bda8d2c90\dataset\retinal_photography\cfp_to_jpg"           # Folder containing original images
-output_img_dir = r"F:\aireadiv3test\09db7762-60a7-4041-a9ab-122bda8d2c90\dataset\retinal_photography\cfp_to_jpg_CLIP_CLAHE_224"     # Where processed images will go
+input_dir = r"./input"  # Folder containing original images
+output_img_dir = r"./output"     # Where processed images will go
 
-csv_path = r"F:\aireadiv3test\09db7762-60a7-4041-a9ab-122bda8d2c90\dataset\retinal_photography\manifest_to_jpg.csv"            # CSV with a 'path' column
-output_csv_dir = r"F:\aireadiv3test\09db7762-60a7-4041-a9ab-122bda8d2c90\dataset\retinal_photography"    # Where updated CSV will be saved
+csv_path = r"./CSV" # CSV with a 'path' column (with the paths to the original images)
+output_csv_dir = r"./csv_directory"    # Where updated CSV will be saved 
 
 resize_hw = (224, 224)
 clip_lower, clip_upper = 1, 99      # percentile clipping
